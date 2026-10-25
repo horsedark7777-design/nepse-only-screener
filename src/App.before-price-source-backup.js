@@ -1,0 +1,620 @@
+﻿import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  createChart,
+  CandlestickSeries,
+  HistogramSeries,
+  LineSeries,
+  ColorType,
+  CrosshairMode,
+} from "lightweight-charts";
+import "./App.css";
+
+const API = "http://127.0.0.1:8001";
+
+function ema(values, period) {
+  if (!values.length || period < 1) return [];
+  const multiplier = 2 / (period + 1);
+  const result = [];
+  let previous = values[0];
+
+  values.forEach((value, index) => {
+    previous = index === 0 ? value : value * multiplier + previous * (1 - multiplier);
+    result.push(previous);
+  });
+
+  return result;
+}
+
+function sma(values, period) {
+  return values.map((value, index) => {
+    if (index < period - 1) return null;
+    const slice = values.slice(index - period + 1, index + 1);
+    return slice.reduce((sum, item) => sum + item, 0) / period;
+  });
+}
+
+function ChartPanel({ stock, fast, slow, signal }) {
+  const [history, setHistory] = useState([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const wrapperRef = useRef(null);
+  const priceRef = useRef(null);
+  const macdRef = useRef(null);
+
+  useEffect(() => {
+    if (!stock) return;
+
+    let cancelled = false;
+    setHistory([]);
+    setHistoryError("");
+    setLoadingHistory(true);
+
+    fetch(`${API}/history/${encodeURIComponent(stock.symbol)}`)
+      .then((response) => {
+        if (!response.ok) throw new Error(`API returned HTTP ${response.status}`);
+        return response.json();
+      })
+      .then((records) => {
+        if (!Array.isArray(records)) throw new Error("Unexpected history format.");
+
+        const valid = records
+          .filter((item) =>
+            item.date &&
+            Number.isFinite(Number(item.open)) &&
+            Number.isFinite(Number(item.high)) &&
+            Number.isFinite(Number(item.low)) &&
+            Number.isFinite(Number(item.close))
+          )
+          .map((item) => ({
+            time: item.date,
+            open: Number(item.open),
+            high: Number(item.high),
+            low: Number(item.low),
+            close: Number(item.close),
+            volume: Math.max(0, Number(item.volume) || 0),
+          }))
+          .sort((a, b) => a.time.localeCompare(b.time));
+
+        if (!cancelled) {
+          setHistory(valid);
+          if (!valid.length) setHistoryError("No valid historical price records were returned.");
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) setHistoryError(`Could not load chart: ${error.message}`);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingHistory(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [stock]);
+
+  useEffect(() => {
+    if (!history.length || !priceRef.current || !macdRef.current) return;
+
+    const width = Math.max(priceRef.current.clientWidth, 300);
+    const commonOptions = {
+      width,
+      layout: {
+        background: { type: ColorType.Solid, color: "#0b1120" },
+        textColor: "#cbd5e1",
+        fontFamily: "Arial, Helvetica, sans-serif",
+      },
+      grid: {
+        vertLines: { color: "#1e293b" },
+        horzLines: { color: "#1e293b" },
+      },
+      crosshair: { mode: CrosshairMode.Normal },
+      rightPriceScale: { borderColor: "#334155" },
+      timeScale: {
+        borderColor: "#334155",
+        timeVisible: false,
+        rightOffset: 5,
+      },
+      handleScroll: true,
+      handleScale: true,
+    };
+
+    const priceChart = createChart(priceRef.current, {
+      ...commonOptions,
+      height: 390,
+    });
+
+    const macdChart = createChart(macdRef.current, {
+      ...commonOptions,
+      height: 230,
+    });
+
+    const candles = priceChart.addSeries(CandlestickSeries, {
+      upColor: "#16c784",
+      downColor: "#ea3943",
+      borderUpColor: "#16c784",
+      borderDownColor: "#ea3943",
+      wickUpColor: "#16c784",
+      wickDownColor: "#ea3943",
+    });
+
+    candles.setData(
+      history.map((item) => ({
+        time: item.time,
+        open: item.open,
+        high: item.high,
+        low: item.low,
+        close: item.close,
+      }))
+    );
+
+    const closes = history.map((item) => item.close);
+    const dates = history.map((item) => item.time);
+
+    const addMovingAverage = (period, color, title) => {
+      const values = period === 200 ? sma(closes, period) : ema(closes, period);
+      const series = priceChart.addSeries(LineSeries, {
+        color,
+        lineWidth: 2,
+        title,
+        lastValueVisible: true,
+        priceLineVisible: false,
+      });
+
+      series.setData(
+        values
+          .map((value, index) =>
+            value === null ? null : { time: dates[index], value }
+          )
+          .filter(Boolean)
+      );
+    };
+
+    addMovingAverage(20, "#facc15", "EMA20");
+    addMovingAverage(50, "#38bdf8", "EMA50");
+    addMovingAverage(200, "#c084fc", "SMA200");
+
+    const volumeSeries = priceChart.addSeries(HistogramSeries, {
+      priceScaleId: "volume",
+      priceFormat: { type: "volume" },
+      lastValueVisible: false,
+      priceLineVisible: false,
+    });
+
+    volumeSeries.setData(
+      history.map((item) => ({
+        time: item.time,
+        value: item.volume,
+        color: item.close >= item.open
+          ? "rgba(22,199,132,0.45)"
+          : "rgba(234,57,67,0.45)",
+      }))
+    );
+
+    priceChart.priceScale("right").applyOptions({
+      scaleMargins: { top: 0.08, bottom: 0.25 },
+    });
+    priceChart.priceScale("volume").applyOptions({
+      scaleMargins: { top: 0.8, bottom: 0 },
+    });
+
+    const fastPeriod = Math.max(1, Number(fast) || 12);
+    const slowPeriod = Math.max(fastPeriod + 1, Number(slow) || 26);
+    const signalPeriod = Math.max(1, Number(signal) || 9);
+
+    const fastValues = ema(closes, fastPeriod);
+    const slowValues = ema(closes, slowPeriod);
+    const macdValues = closes.map((_, index) => fastValues[index] - slowValues[index]);
+    const signalValues = ema(macdValues, signalPeriod);
+    const histogramValues = macdValues.map((value, index) => value - signalValues[index]);
+
+    const macdLine = macdChart.addSeries(LineSeries, {
+      color: "#38bdf8",
+      lineWidth: 2,
+      title: "MACD",
+      priceLineVisible: false,
+    });
+
+    const signalLine = macdChart.addSeries(LineSeries, {
+      color: "#facc15",
+      lineWidth: 2,
+      title: "Signal",
+      priceLineVisible: false,
+    });
+
+    const histogram = macdChart.addSeries(HistogramSeries, {
+      title: "Histogram",
+      priceLineVisible: false,
+    });
+
+    macdLine.setData(
+      macdValues.map((value, index) => ({ time: dates[index], value }))
+    );
+    signalLine.setData(
+      signalValues.map((value, index) => ({ time: dates[index], value }))
+    );
+    histogram.setData(
+      histogramValues.map((value, index) => ({
+        time: dates[index],
+        value,
+        color: value >= 0 ? "#16c784" : "#ea3943",
+      }))
+    );
+
+    priceChart.timeScale().fitContent();
+    macdChart.timeScale().fitContent();
+
+    const resizeCharts = () => {
+      const newWidth = Math.max(priceRef.current?.clientWidth || 0, 300);
+      priceChart.applyOptions({ width: newWidth });
+      macdChart.applyOptions({ width: newWidth });
+    };
+
+    let observer;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(resizeCharts);
+      observer.observe(priceRef.current);
+      observer.observe(macdRef.current);
+    }
+    window.addEventListener("resize", resizeCharts);
+
+    return () => {
+      if (observer) observer.disconnect();
+      window.removeEventListener("resize", resizeCharts);
+      priceChart.remove();
+      macdChart.remove();
+    };
+  }, [history, fast, slow, signal]);
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await wrapperRef.current?.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch (error) {
+      setHistoryError(`Fullscreen unavailable: ${error.message}`);
+    }
+  };
+
+  return (
+    <section className="chart-panel" ref={wrapperRef}>
+      <div className="chart-heading">
+        <div>
+          <span className="eyebrow">HISTORICAL PRICE ANALYSIS</span>
+          <h2>{stock.symbol} <span>Historical Chart</span></h2>
+          <p>Daily OHLCV history · {history.length.toLocaleString()} records</p>
+        </div>
+        <button className="refresh-button" onClick={toggleFullscreen}>
+          ⛶ Fullscreen chart
+        </button>
+      </div>
+
+      <div className="chart-legend">
+        <span className="legend-ema20">EMA20</span>
+        <span className="legend-ema50">EMA50</span>
+        <span className="legend-sma200">SMA200</span>
+        <span className="legend-volume">Volume bars</span>
+      </div>
+
+      {loadingHistory && <p className="chart-message">Loading historical chart...</p>}
+      {historyError && <p className="chart-error">{historyError}</p>}
+
+      <div className="chart-subheading">Candlesticks, moving averages and volume</div>
+      <div className="price-chart" ref={priceRef} />
+
+      <div className="chart-subheading">
+        MACD ({fast}, {slow}, {signal})
+      </div>
+      <div className="macd-chart" ref={macdRef} />
+
+      <p className="chart-footnote">
+        Historical data only. Indicators are calculated from the available daily closing prices.
+      </p>
+    </section>
+  );
+}
+
+function App() {
+  const [data, setData] = useState([]);
+  const [fast, setFast] = useState(12);
+  const [slow, setSlow] = useState(26);
+  const [signal, setSignal] = useState(9);
+  const [status, setStatus] = useState("ALL");
+  const [aboveSma, setAboveSma] = useState(false);
+  const [volumeConfirmed, setVolumeConfirmed] = useState(false);
+  const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [latestDate, setLatestDate] = useState("");
+  const [selected, setSelected] = useState(null);
+
+  const loadStocks = useCallback(async () => {
+    if (Number(fast) <= 0 || Number(slow) <= 0 || Number(signal) <= 0) {
+      setError("MACD settings must be greater than zero.");
+      return;
+    }
+    if (Number(fast) >= Number(slow)) {
+      setError("MACD Fast must be smaller than MACD Slow.");
+      return;
+    }
+
+    setLoading(true);
+    setError("");
+
+    try {
+      const params = new URLSearchParams({
+        fast: String(fast),
+        slow: String(slow),
+        signal: String(signal),
+      });
+
+      if (status !== "ALL") params.set("status", status);
+      if (aboveSma) params.set("above_sma200", "YES");
+      if (volumeConfirmed) params.set("volume_confirmed", "YES");
+
+      const response = await fetch(`${API}/screener?${params.toString()}`);
+      if (!response.ok) throw new Error(`API returned HTTP ${response.status}`);
+
+      const result = await response.json();
+      if (!Array.isArray(result.results)) {
+        throw new Error("Unexpected API response. Please check the NEPSE API.");
+      }
+
+      setData(result.results);
+      setLatestDate(result.results.length > 0 ? result.results[0].date || "" : "");
+      setSelected(null);
+    } catch (err) {
+      setError(
+        "Cannot connect to the NEPSE API. Make sure the API is running at " +
+        "http://127.0.0.1:8001. Details: " + err.message
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [fast, slow, signal, status, aboveSma, volumeConfirmed]);
+
+  useEffect(() => {
+    loadStocks();
+  }, [loadStocks]);
+
+  const filteredStocks = data.filter((stock) =>
+    String(stock.symbol || "").toLowerCase().includes(search.toLowerCase())
+  );
+
+  const formatNumber = (value) => {
+    if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+      return "—";
+    }
+    return Number(value).toLocaleString("en-US", { maximumFractionDigits: 2 });
+  };
+
+  const formatPrice = (value) => {
+    if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+      return "—";
+    }
+    return Number(value).toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+  };
+
+  const buyCount = data.filter((s) => s.status === "BUY").length;
+  const aboveCount = data.filter((s) => s.above_sma200 === true).length;
+  const volumeCount = data.filter((s) => s.volume_confirmed === true).length;
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div>
+          <div className="eyebrow">TECHNICAL MARKET ANALYSIS</div>
+          <h1>NEPSE <span>STOCK SCREENER</span></h1>
+          <p className="subtitle">MACD signals · Moving averages · Volume confirmation</p>
+        </div>
+        <div className="market-status">
+          <span className="status-dot"></span>
+          LOCAL API
+          <small>Port 8001</small>
+        </div>
+      </header>
+
+      <main>
+        <section className="summary-grid">
+          <div className="summary-card">
+            <span>Matching stocks</span>
+            <strong>{data.length}</strong>
+            <small>After selected filters</small>
+          </div>
+          <div className="summary-card">
+            <span>MACD BUY signals</span>
+            <strong className="green">{buyCount}</strong>
+            <small>MACD above signal line</small>
+          </div>
+          <div className="summary-card">
+            <span>Above SMA200</span>
+            <strong>{aboveCount}</strong>
+            <small>Among matching stocks</small>
+          </div>
+          <div className="summary-card">
+            <span>Volume confirmed</span>
+            <strong>{volumeCount}</strong>
+            <small>Volume above its 20-day average</small>
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Screener settings</h2>
+              <p>Change your indicators and apply filters.</p>
+            </div>
+            <button className="refresh-button" onClick={loadStocks} disabled={loading}>
+              {loading ? "Loading..." : "↻ Refresh data"}
+            </button>
+          </div>
+
+          <div className="controls">
+            <label>
+              MACD Fast
+              <input type="number" min="1" value={fast}
+                onChange={(e) => setFast(e.target.value)} />
+            </label>
+            <label>
+              MACD Slow
+              <input type="number" min="2" value={slow}
+                onChange={(e) => setSlow(e.target.value)} />
+            </label>
+            <label>
+              MACD Signal
+              <input type="number" min="1" value={signal}
+                onChange={(e) => setSignal(e.target.value)} />
+            </label>
+            <label>
+              Signal filter
+              <select value={status} onChange={(e) => setStatus(e.target.value)}>
+                <option value="ALL">All signals</option>
+                <option value="BUY">BUY</option>
+                <option value="WATCH">WATCH</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="filter-row">
+            <label className="check-label">
+              <input type="checkbox" checked={aboveSma}
+                onChange={(e) => setAboveSma(e.target.checked)} />
+              Price above SMA200
+            </label>
+            <label className="check-label">
+              <input type="checkbox" checked={volumeConfirmed}
+                onChange={(e) => setVolumeConfirmed(e.target.checked)} />
+              Volume confirmation
+            </label>
+            <button className="apply-button" onClick={loadStocks} disabled={loading}>
+              Apply filters
+            </button>
+          </div>
+        </section>
+
+        {error && (
+          <div className="error-box">
+            <strong>Connection or settings issue</strong>
+            <p>{error}</p>
+          </div>
+        )}
+
+        <section className="panel table-panel">
+          <div className="panel-heading table-heading">
+            <div>
+              <h2>Stock results</h2>
+              <p>
+                {latestDate ? `Data date: ${latestDate}` : "Historical NEPSE data"}
+                {" · "}Showing {filteredStocks.length} stocks
+              </p>
+            </div>
+            <input className="search-box" type="search" placeholder="Search symbol..."
+              value={search} onChange={(e) => setSearch(e.target.value)} />
+          </div>
+
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Symbol</th><th>Date</th><th>Close (NPR)</th><th>MACD</th>
+                  <th>Signal</th><th>Histogram</th><th>EMA20</th><th>EMA50</th>
+                  <th>SMA200</th><th>Volume</th><th>Vol. Avg 20</th>
+                  <th>Above SMA200</th><th>Vol. Confirmed</th><th>Signal</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredStocks.map((stock) => (
+                  <tr key={stock.symbol}
+                    onClick={() => setSelected(stock)}
+                    className={selected?.symbol === stock.symbol ? "selected-row" : ""}>
+                    <td className="symbol-cell">{stock.symbol}</td>
+                    <td>{stock.date || "—"}</td>
+                    <td>{formatPrice(stock.close)}</td>
+                    <td>{formatNumber(stock.macd)}</td>
+                    <td>{formatNumber(stock.signal)}</td>
+                    <td className={Number(stock.histogram) >= 0 ? "green" : "red"}>
+                      {formatNumber(stock.histogram)}
+                    </td>
+                    <td>{formatPrice(stock.ema20)}</td>
+                    <td>{formatPrice(stock.ema50)}</td>
+                    <td>{formatPrice(stock.sma200)}</td>
+                    <td>{formatNumber(stock.volume)}</td>
+                    <td>{formatNumber(stock.volume_sma20)}</td>
+                    <td>
+                      <span className={stock.above_sma200 ? "pill yes" : "pill no"}>
+                        {stock.has_sma200
+                          ? stock.above_sma200 ? "YES" : "NO"
+                          : "N/A"}
+                      </span>
+                    </td>
+                    <td>
+                      <span className={stock.volume_confirmed ? "pill yes" : "pill no"}>
+                        {stock.volume_confirmed ? "YES" : "NO"}
+                      </span>
+                    </td>
+                    <td>
+                      <span className={stock.status === "BUY" ? "pill buy" : "pill watch"}>
+                        {stock.status || "—"}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+                {!loading && filteredStocks.length === 0 && (
+                  <tr>
+                    <td colSpan="14" className="empty-cell">
+                      {error ? "Waiting for API connection..." : "No stocks match your search or filters."}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {selected && (
+            <div className="selected-details">
+              <div>
+                <span className="eyebrow">SELECTED STOCK</span>
+                <h3>{selected.symbol} <span>· NPR {formatPrice(selected.close)}</span></h3>
+                <p>Latest available record: {selected.date || "—"}</p>
+              </div>
+              <div className="detail-metric">
+                <span>MACD histogram</span>
+                <strong>{formatNumber(selected.histogram)}</strong>
+              </div>
+              <div className="detail-metric">
+                <span>Records available</span>
+                <strong>{formatNumber(selected.history_records)}</strong>
+              </div>
+              <button className="close-button" onClick={() => setSelected(null)}>
+                Close
+              </button>
+            </div>
+          )}
+        </section>
+
+        {selected && (
+          <ChartPanel
+            key={selected.symbol}
+            stock={selected}
+            fast={fast}
+            slow={slow}
+            signal={signal}
+          />
+        )}
+
+        <footer>
+          <p>
+            NEPSE Screener · Historical data, not a live feed. Latest available
+            data date is shown above. MACD BUY is not a guarantee of future returns.
+          </p>
+        </footer>
+      </main>
+    </div>
+  );
+}
+
+export default App;
