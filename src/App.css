@@ -549,3 +549,21 @@ footer {
   .risk-metric { padding: 10px; }
   .risk-metric strong { font-size: 14px; }
 }
+
+
+/* Professional chart configuration controls */
+.chart-actions { display:flex; gap:8px; flex-wrap:wrap; }
+.chart-settings { margin:16px 0; padding:16px; border:1px solid #293b55; border-radius:9px; background:#101a2d; }
+.chart-settings-title { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px; color:#e6edf7; }
+.chart-settings-title span,.chart-settings-note { color:#91a4bd; font-size:12px; }
+.chart-settings-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+.chart-setting-group { display:flex; flex-direction:column; gap:9px; min-width:0; padding:12px; border:1px solid #293951; border-radius:7px; background:#0b1425; }
+.chart-setting-group strong { color:#cbd5e1; font-size:12px; margin-bottom:3px; }
+.chart-setting-group label { display:flex; align-items:center; justify-content:space-between; gap:8px; color:#9eafc6; font-size:12px; }
+.chart-setting-group input[type="number"],.chart-setting-group select { width:88px; min-width:0; padding:7px; color:#e6edf7; background:#17243a; border:1px solid #3a4d68; border-radius:5px; }
+.chart-setting-group input[type="color"] { width:42px; height:28px; padding:2px; border:1px solid #3a4d68; border-radius:5px; background:#17243a; }
+.chart-setting-group .chart-toggle { justify-content:flex-start; }
+.chart-setting-group .chart-toggle input { accent-color:#2995f4; }
+.chart-settings-note { margin:12px 0 0; line-height:1.5; }
+@media(max-width:900px) { .chart-settings-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:520px) { .chart-settings-grid { grid-template-columns:1fr; } .chart-settings-title { align-items:flex-start; flex-direction:column; } }

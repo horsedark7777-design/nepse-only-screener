@@ -12,6 +12,7 @@ import "./App.css";
 import RiskManagement from "./RiskManagement";
 
 import BacktestPanel from "./BacktestPanel";
+import ProfessionalChartPanel from "./ProfessionalChartPanel";
 const API = "http://127.0.0.1:8001";
 
 const PRICE_SOURCES = [
